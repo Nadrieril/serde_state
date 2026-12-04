@@ -7,6 +7,7 @@ use std::boxed::Box;
 use std::marker::PhantomData;
 
 mod ranges;
+mod result;
 
 pub trait SerializeState<State: ?Sized> {
     fn serialize_state<S>(&self, state: &State, serializer: S) -> Result<S::Ok, S::Error>

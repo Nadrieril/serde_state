@@ -895,6 +895,14 @@ fn postcard_serialize_matches_serialize_state_for_multi_field_struct() {
     assert_postcard_serde_and_state_equal_with_counts(&value, 2);
 }
 
+#[test]
+fn postcard_serialize_matches_serialize_state_for_result() {
+    let ok: Result<CounterValue, CounterValue> = Ok(CounterValue(1));
+    let err: Result<CounterValue, CounterValue> = Err(CounterValue(2));
+    assert_postcard_serde_and_state_equal_with_counts(&ok, 1);
+    assert_postcard_serde_and_state_equal_with_counts(&err, 1);
+}
+
 fn assert_postcard_serde_and_state_equal_with_counts<T>(value: &T, expected_hits: usize)
 where
     T: Serialize
