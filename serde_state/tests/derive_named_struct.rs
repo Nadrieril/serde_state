@@ -936,3 +936,73 @@ where
     assert_eq!(de_state.deserialized_count(), expected_hits);
     assert_eq!(&state_decoded, value);
 }
+
+#[derive(Debug, PartialEq)]
+struct NotSerde(u32);
+
+mod plain_offset {
+    use super::NotSerde;
+    use serde::{Deserialize, Serialize};
+
+    pub fn serialize<S: serde::Serializer>(
+        value: &NotSerde,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        (value.0 + 100).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<NotSerde, D::Error> {
+        Ok(NotSerde(u32::deserialize(deserializer)? - 100))
+    }
+}
+
+// Make sure we support caes where `stateless` and `with` are mixed.
+#[derive(SerializeState, DeserializeState, Debug, PartialEq)]
+struct StatelessWithField {
+    first: CounterValue,
+    #[serde_state(stateless)]
+    #[serde(with = "plain_offset")]
+    plain: NotSerde,
+}
+
+#[derive(SerializeState, DeserializeState, Debug, PartialEq)]
+struct StatelessWithNewtype(
+    #[serde_state(stateless)]
+    #[serde(with = "plain_offset")]
+    NotSerde,
+);
+
+#[test]
+fn stateless_with_fields_use_plain_helpers() {
+    let value = StatelessWithField {
+        first: CounterValue(1),
+        plain: NotSerde(7),
+    };
+    let state = Recorder::default();
+    let json_value = serde_json::to_value(serde_state_perfect_derive::__private::wrap_serialize(
+        &value, &state,
+    ))
+    .unwrap();
+    assert_eq!(json_value, json!({"first": 1, "plain": 107}));
+    let decoded = StatelessWithField::deserialize_state(&state, json_value).unwrap();
+    assert_eq!(decoded, value);
+
+    let value = StatelessWithNewtype(NotSerde(7));
+    let json_value = serde_json::to_value(serde_state_perfect_derive::__private::wrap_serialize(
+        &value, &state,
+    ))
+    .unwrap();
+    assert_eq!(json_value, json!(107));
+    let decoded = StatelessWithNewtype::deserialize_state(&state, json_value).unwrap();
+    assert_eq!(decoded, value);
+
+    let bytes = postcard::to_allocvec(&serde_state_perfect_derive::__private::wrap_serialize(
+        &value, &state,
+    ))
+    .unwrap();
+    let mut deserializer = postcard::Deserializer::from_bytes(&bytes);
+    let decoded = StatelessWithNewtype::deserialize_state(&state, &mut deserializer).unwrap();
+    assert_eq!(decoded, value);
+}

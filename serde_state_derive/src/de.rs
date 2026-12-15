@@ -170,9 +170,10 @@ fn deserialize_transparent(
             let field = &fields.fields[0];
             let field_ident = field.ident().unwrap();
             let ty = field.ty();
-            if let Some(with) = &field.attrs.with {
+            if field.attrs.with.is_some() {
+                let call = with_deserialize_call(field, quote!(__state));
                 Ok(quote! {
-                    let #field_ident: #ty = #with::deserialize_state(__state, __deserializer)?;
+                    let #field_ident: #ty = #call?;
                     ::core::result::Result::Ok(#ident { #field_ident: #field_ident })
                 })
             } else {
@@ -192,9 +193,10 @@ fn deserialize_transparent(
         FieldsStyle::Unnamed if fields.fields.len() == 1 => {
             let field = &fields.fields[0];
             let ty = field.ty();
-            if let Some(with) = &field.attrs.with {
+            if field.attrs.with.is_some() {
+                let call = with_deserialize_call(field, quote!(__state));
                 Ok(quote! {
-                    let __value: #ty = #with::deserialize_state(__state, __deserializer)?;
+                    let __value: #ty = #call?;
                     ::core::result::Result::Ok(#ident(__value))
                 })
             } else {
@@ -641,10 +643,11 @@ fn deserialize_newtype_struct(
     let phantom_type = phantom_type(ident, generics);
     let field_mode = field.mode();
 
-    let newtype_body = if let Some(with) = &field.attrs.with {
+    let newtype_body = if field.attrs.with.is_some() {
+        let call = with_deserialize_call(field, quote!(state));
         quote! {
             let state = self.state;
-            let __value: #field_ty = #with::deserialize_state(state, __deserializer)?;
+            let __value: #field_ty = #call?;
             ::core::result::Result::Ok(#ident(__value))
         }
     } else {
@@ -1539,18 +1542,49 @@ fn struct_variant_helpers(
     }
 }
 
+/// Deserializes a field that has a `with` attribute. Uses `deserialize` or `deserialize_state`
+/// depending on the statefulness of the field.
+fn with_deserialize_call(field: &FieldDecl<'_>, state: TokenStream) -> TokenStream {
+    let with = field
+        .attrs
+        .with
+        .as_ref()
+        .expect("with_deserialize_call used without `with`");
+    match field.mode() {
+        ItemMode::Stateful => quote!(#with::deserialize_state(#state, __deserializer)),
+        ItemMode::Stateless => quote!(#with::deserialize(__deserializer)),
+    }
+}
+
 fn with_deserialize_seed(
     field: &FieldDecl<'_>,
     explicit_state: Option<&Type>,
     state_bound: Option<&Type>,
 ) -> TokenStream {
     let ty = field.ty();
-    let with = field
-        .attrs
-        .with
-        .as_ref()
-        .expect("with_deserialize_seed used without `with`");
+    let call = with_deserialize_call(field, quote!(self.state));
     match explicit_state {
+        _ if field.mode() == ItemMode::Stateless => quote! {
+            {
+                struct __SerdeWithSeed;
+
+                impl<'de> _serde::de::DeserializeSeed<'de> for __SerdeWithSeed {
+                    type Value = #ty;
+
+                    fn deserialize<__D>(
+                        self,
+                        __deserializer: __D,
+                    ) -> ::core::result::Result<Self::Value, __D::Error>
+                    where
+                        __D: _serde::Deserializer<'de>,
+                    {
+                        #call
+                    }
+                }
+
+                __SerdeWithSeed
+            }
+        },
         Some(state_ty) => quote! {
             {
                 struct __SerdeStateWithSeed<'state> {
@@ -1569,7 +1603,7 @@ fn with_deserialize_seed(
                     where
                         __D: _serde::Deserializer<'de>,
                     {
-                        #with::deserialize_state(self.state, __deserializer)
+                        #call
                     }
                 }
 
@@ -1596,7 +1630,7 @@ fn with_deserialize_seed(
                         where
                             __D: _serde::Deserializer<'de>,
                         {
-                            #with::deserialize_state(self.state, __deserializer)
+                            #call
                         }
                     }
 
@@ -1648,7 +1682,10 @@ fn collect_field_types_from_fields<'a>(fields: &'a FieldsDecl<'a>) -> Vec<FieldT
         .fields
         .iter()
         .filter_map(|field| {
-            if field.attrs.skip {
+            // A field with a `with` helper doesn't need to be deserializable.
+            if field.attrs.skip
+                || (field.attrs.with.is_some() && field.mode() == ItemMode::Stateless)
+            {
                 return None;
             }
             Some(FieldType::new(field.ty(), field.mode()))

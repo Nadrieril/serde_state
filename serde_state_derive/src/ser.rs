@@ -302,6 +302,22 @@ fn serialize_field_expr(
     if let Some(with) = &field.attrs.with {
         let ty = field.ty();
         match explicit_state {
+            _ if field.mode() == ItemMode::Stateless => quote!(&{
+                struct __SerdeWith<'a> {
+                    value: &'a #ty,
+                }
+
+                impl<'a> _serde::Serialize for __SerdeWith<'a> {
+                    fn serialize<__S>(&self, __serializer: __S) -> Result<__S::Ok, __S::Error>
+                    where
+                        __S: _serde::Serializer,
+                    {
+                        #with::serialize(self.value, __serializer)
+                    }
+                }
+
+                __SerdeWith { value: #value }
+            }),
             Some(state_ty) => quote!(&{
                 struct __SerdeStateWith<'state> {
                     value: &'state #ty,
@@ -518,7 +534,8 @@ impl<'a> FieldType<'a> {
 fn collect_field_types_from_fields<'a>(fields: &'a FieldsDecl<'a>) -> Vec<FieldType<'a>> {
     let mut result = Vec::new();
     for field in &fields.fields {
-        if field.attrs.skip {
+        // A field with a `with` helper doesn't need to be serializable.
+        if field.attrs.skip || (field.attrs.with.is_some() && field.mode() == ItemMode::Stateless) {
             continue;
         }
         result.push(FieldType::new(field.ty(), field.mode()));
